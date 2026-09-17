@@ -104,9 +104,18 @@ EEID_LOGIN_INTERNAL_URL=http://login-server:3000     # as this container reaches
 EEID_POSTBACK_URL=http://eeid-signing-demo:8082/postback
 ```
 
-eeID builds `sign_url` from the host that called it, so a backend using the internal address
-gets an internal `sign_url` back — one the signer's browser cannot open. The demo swaps the
-origin for the public one; see `public_sign_url()` in `index.php`.
+eeID builds `sign_url` from its own configured public origin:
+
+```yaml
+# eeID-login config/customization.yml
+signing:
+  public_url: http://localhost:3003
+```
+
+Without that it falls back to the host that called the API — the internal address — and the
+signer gets a link their browser cannot open. The demo puts the public origin back as a
+fallback (`public_sign_url()` in `index.php`), so it works either way, but configuring eeID is
+the right fix and saves every integrator the same workaround.
 
 **eeID refuses a `postback_url` that is not a public address**, and a Docker network is not
 one. For local testing, name the host in eeID's own configuration:

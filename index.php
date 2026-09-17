@@ -159,9 +159,12 @@ function current_origin(): string
 }
 
 /**
- * eeID builds sign_url from the host that made the request, so a backend calling the login
- * server on a private address gets a private sign_url back — one the signer's browser cannot
- * open. Swap the origin for the public one.
+ * A belt-and-braces fallback, and normally a no-op.
+ *
+ * eeID builds sign_url from its own configured public origin (`signing.public_url`), so a
+ * backend calling the login server on a private address still gets a URL the signer's browser
+ * can open. Where that is not configured, eeID falls back to the host that called it — which
+ * would be the private address — and this puts the public origin back.
  */
 function public_sign_url(string $signUrl, string $internal, string $public): string
 {
