@@ -1,0 +1,22 @@
+# Local eeID development stack — optional.
+#
+# Copy to docker-compose.override.yml (Compose merges it into docker-compose.yml
+# automatically) when the eeID you are integrating against runs in Docker on this machine.
+#
+# Two things it adds:
+#   1. the eeID stack's Docker network, so this container can call the login server on its
+#      private address (set EEID_LOGIN_INTERNAL_URL in .env) — and so eeID can reach this
+#      demo's /postback the same way
+#   2. the stack's private CA, so server-side HTTPS calls to it can be verified
+#
+# Adjust the network name and CA path to your own stack.
+services:
+  eeid-signing-demo:
+    volumes:
+      - ../eid_docker/shared/ca:/opt/ca:ro
+    networks:
+      - eid_docker_default
+
+networks:
+  eid_docker_default:
+    external: true

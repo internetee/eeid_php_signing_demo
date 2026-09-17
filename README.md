@@ -1,0 +1,130 @@
+# eeID signing demo
+
+A small PHP application that signs a document with eeID, end to end: upload a file, send the
+signer to eeID, watch the postbacks arrive, download the signed ASiC-E container, and erase it
+again.
+
+One file, no Composer dependencies. It is meant to be read as much as run —
+[`index.php`](index.php) is the whole integration, and the comments say *why* each call is
+shaped the way it is.
+
+```shell
+git clone …/eeid_php_signing_demo.git
+cd eeid_php_signing_demo
+cp .env.example .env          # fill in EEID_CLIENT_ID and EEID_CLIENT_SECRET
+docker compose up --build
+```
+
+Then open <http://localhost:8082>.
+
+## Before it works
+
+Signing is off by default on a service, and its return addresses are allowlisted. In the
+[eeID Manager](https://eeid.ee), on your service's edit form:
+
+1. tick **Enable signing**
+2. under **Signing redirect URIs**, add `http://localhost:8082/?action=returned`
+3. save
+
+Without the first you get `403 Signing is not enabled for this client`; without the second,
+`400 redirect_uri is not allowlisted for this service`. The list is compared exactly — a prefix
+is not a match.
+
+Your service also needs at least one signing-capable authentication method (Smart-ID, Mobile-ID
+or the ID card), because the methods available for signing are taken from that list.
+
+## What it demonstrates
+
+**Creating a signing.** `POST /api/signing/sessions`, authenticated with HTTP Basic using the
+OAuth2 client credentials your service already has. No token step. Back comes a `signing_uuid`
+— your durable handle — and a `sign_url` for the signer.
+
+**Two ingest modes.** Tick *hash-only* and the demo sends SHA-256 and SHA-512 instead of the
+file. eeID never receives the document: the signing page shows the signer its name and digest
+and tells them the document is with you. No container comes back at the end either, because
+eeID has nothing to assemble one from — a real hash-only integrator uses the headless
+`/prepare` and `/sign` endpoints and merges the hashcode container themselves. The mode is
+derived from what you send, not declared.
+
+**Postbacks, verified.** If `EEID_POSTBACK_URL` is set, eeID POSTs `signer_signed`,
+`signing_completed` and `signing_failed` to it, each carrying an HMAC-SHA256 over
+`"<X-EEID-Timestamp>.<raw body>"` keyed with your client secret. The demo verifies the
+signature *and* the timestamp before recording anything — the endpoint is public, and an
+unverified body is whatever the internet sent. Anything it fails to verify is answered `401`.
+
+**Polling.** The page also asks `GET /api/signing/sessions/{uuid}` on every load, so it works
+with postbacks switched off entirely. That endpoint answers from eeID's durable record, which
+outlives the signer's session.
+
+**Collecting the container.** `GET …/container` streams the ASiC-E. The demo shows the
+`container_hash` so you can check the file you received is the file eeID produced.
+
+**Erasing.** `DELETE /api/signing/sessions/{uuid}` removes everything that names a person —
+including the container, because the identity code is inside the signature itself. The record
+that a signing happened remains.
+
+## Reading the flow
+
+The interesting part is what the demo *doesn't* rely on.
+
+The redirect back to `?action=returned` is a convenience for the signer, not a source of
+truth. Close the tab on the signing page instead of coming back: the signature is still
+produced, the postback still arrives, and the demo still shows the signing as completed on the
+next refresh. That is deliberate — a signer may open `sign_url` on a phone while your session
+is on their laptop, and then the redirect never reaches you at all.
+
+The returned URL carries `signing_uuid` and `status`. It does not carry the signer's session
+token, which is their capability for the signed document and has no business in your logs.
+
+## Testing without a phone
+
+In the `Test` environment, Smart-ID's demo accounts answer on their own. Identity code
+`40504040001` (Estonia) completes both the certificate choice and the signature without a
+device, which is what makes an automated run of this demo possible. The full list is at
+[sk-eid.github.io/smart-id-documentation/test_accounts.html](https://sk-eid.github.io/smart-id-documentation/test_accounts.html).
+
+Test signings are free and produce real containers signed with demo certificates: they validate
+as test signatures and have no legal effect.
+
+## Against a local eeID stack
+
+If eeID runs in Docker on the same machine:
+
+```shell
+cp docker-compose.override.yml.example docker-compose.override.yml
+```
+
+That joins the eeID stack's Docker network, which does two things — this demo can call the
+login server on its private address, and eeID can reach this demo's `/postback` the same way.
+Then in `.env`:
+
+```
+EEID_LOGIN_PUBLIC_URL=http://localhost:3003          # as the signer's browser reaches it
+EEID_LOGIN_INTERNAL_URL=http://login-server:3000     # as this container reaches it
+EEID_POSTBACK_URL=http://eeid-signing-demo:8082/postback
+```
+
+eeID builds `sign_url` from the host that called it, so a backend using the internal address
+gets an internal `sign_url` back — one the signer's browser cannot open. The demo swaps the
+origin for the public one; see `public_sign_url()` in `index.php`.
+
+**eeID refuses a `postback_url` that is not a public address**, and a Docker network is not
+one. For local testing, name the host in eeID's own configuration:
+
+```yaml
+# eeID-login config/customization.yml
+signing:
+  postback_allowed_hosts: ['eeid-signing-demo']
+```
+
+That escape hatch is deliberately explicit, so a production deployment cannot acquire it by
+accident. Leave `EEID_POSTBACK_URL` unset and the demo polls instead, which needs no
+configuration at all.
+
+## What this demo does not cover
+
+The **headless path** — `POST …/prepare` and `POST …/sign` — for integrators who drive their
+own interface and their own signing method. eeID never speaks to Smart-ID there; you hand it
+the signer's certificate, it returns the digest of the XAdES `SignedInfo` to be signed, and you
+hand back the signature value. See the [eeID documentation](https://internetee.github.io/eeID-DOC/)
+for the merge rules that go with it.
