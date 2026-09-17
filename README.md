@@ -41,10 +41,14 @@ OAuth2 client credentials your service already has. No token step. Back comes a 
 
 **Two ingest modes.** Tick *hash-only* and the demo sends SHA-256 and SHA-512 instead of the
 file. eeID never receives the document: the signing page shows the signer its name and digest
-and tells them the document is with you. No container comes back at the end either, because
-eeID has nothing to assemble one from — a real hash-only integrator uses the headless
-`/prepare` and `/sign` endpoints and merges the hashcode container themselves. The mode is
-derived from what you send, not declared.
+and tells them the document is with you. What comes back at the end is a **hashcode
+container** — the signature and its manifests, with no documents in it — which you merge your
+own bytes into: copy every entry, drop `META-INF/hashcodes-*.xml`, add the file, and keep the
+`mimetype` entry first and stored. The mode is derived from what you send, not declared.
+
+Which to pick: full-file unless you have a reason. Hash-only exists for documents you cannot
+hand to a third party, and it moves work to you — showing the signer the document, and
+assembling the final container — in exchange for eeID never holding the file.
 
 **Postbacks, verified.** If `EEID_POSTBACK_URL` is set, eeID POSTs `signer_signed`,
 `signing_completed` and `signing_failed` to it, each carrying an HMAC-SHA256 over

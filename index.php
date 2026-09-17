@@ -93,9 +93,10 @@ function eeid_call(string $method, string $path, ?array $body, array $cfg): arra
  * Creates the signing.
  *
  * `hashOnly` sends digests instead of bytes, and eeID never receives the document. The signing
- * page then shows its name and SHA-256 with nothing to download, and no container comes back
- * at the end — in that mode you assemble it yourself from the hashcode container. The mode is
- * derived from what you send, not declared, and a request mixing the two is refused.
+ * page then shows its name and SHA-256 and tells the signer the document is with you. What
+ * comes back at the end is a *hashcode* container — the signature and its manifests, with no
+ * documents in it, because eeID never had them — which you merge your own bytes into. The mode
+ * is derived from what you send, not declared, and a request mixing the two is refused.
  */
 function eeid_create_signing(array $cfg, string $filename, string $mime, string $bytes, bool $hashOnly, string $purpose): array
 {
@@ -411,7 +412,7 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
     <input type="checkbox" id="hash_only" name="hash_only" style="width:auto">
     <label for="hash_only" style="margin:0; font-weight: 400;">
       Hash-only — send digests, never the file. eeID shows the signer a name and a SHA-256, and
-      returns no container to download.
+      returns a hashcode container you merge your own bytes into.
     </label>
   </div>
 
@@ -470,12 +471,14 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       <?php endif; ?>
     </div>
 
-    <?php if ($state === 'signed' && empty($remote['container_available'])): ?>
+    <?php if ($state === 'signed' && ($s['ingest_mode'] ?? '') === 'hash_only'): ?>
       <p class="events warn">
-        Signed, and nothing to download: this was hash-only ingest, so eeID never had the
-        document and cannot assemble the final container. A real integrator takes the hashcode
-        container from the headless <code>/sign</code> response and merges their own bytes into
-        it. Your file's SHA-256 was <span class="mono"><?= h($s['sha256_hex']) ?></span>.
+        What downloads here is a <strong>hashcode container</strong>, not a finished document:
+        eeID never had the file, so the container carries the signature and its manifests with
+        nothing inside. Merge your own bytes into it — copy every entry, drop
+        <code>META-INF/hashcodes-*.xml</code>, add the file, and keep the <code>mimetype</code>
+        entry first and stored. Your file's SHA-256 was
+        <span class="mono"><?= h($s['sha256_hex']) ?></span>.
       </p>
     <?php endif; ?>
 
