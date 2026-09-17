@@ -299,6 +299,10 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 'filename'    => $filename,
                 'ingest_mode' => $json['ingest_mode'] ?? '',
                 'created_at'  => date('c'),
+                // The signer's session is held in Redis and expires; after that the link 404s
+                // like any unknown token, because eeID will not tell a caller which of the two
+                // it was. `expires_in` comes back from create precisely so you can know.
+                'expires_at'  => time() + (int) ($json['expires_in'] ?? 0),
                 // Kept only so the demo can show what a hash-only integrator would merge into.
                 'sha256_hex'  => hash('sha256', $bytes),
             ]);
@@ -430,12 +434,15 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
   $remote = $s['remote'];
   $state  = (string) ($remote['status'] ?? 'unknown');
   $erased = !empty($remote['erased_at']);
+  // A pending signing whose session has run out cannot be opened again — the document and
+  // the signer's place in the flow lived there.
+  $linkExpired = ($state === 'pending') && !empty($s['expires_at']) && time() >= $s['expires_at'];
   $pill   = $erased ? '' : ($state === 'signed' ? 'signed' : ($state === 'failed' ? 'failed' : ''));
 ?>
   <div class="card">
     <div class="row" style="justify-content: space-between; margin-top: 0">
       <strong><?= h($s['filename']) ?></strong>
-      <span class="pill <?= $pill ?>"><?= $erased ? 'erased' : h($state) ?></span>
+      <span class="pill <?= $pill ?>"><?= $erased ? 'erased' : ($linkExpired ? 'link expired' : h($state)) ?></span>
     </div>
 
     <dl>
@@ -455,8 +462,10 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
     </dl>
 
     <div class="row">
-      <?php if ($state === 'pending'): ?>
+      <?php if ($state === 'pending' && !$linkExpired): ?>
         <a class="btn" href="<?= h($s['sign_url']) ?>" target="_blank" rel="noopener">Open as the signer →</a>
+        <a class="btn secondary" href="/">Refresh</a>
+      <?php elseif ($linkExpired): ?>
         <a class="btn secondary" href="/">Refresh</a>
       <?php endif; ?>
 
@@ -471,6 +480,15 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
         </form>
       <?php endif; ?>
     </div>
+
+    <?php if ($linkExpired): ?>
+      <p class="events warn">
+        The signer's link has expired — eeID holds their session for a limited time
+        (<code>expires_in</code> from the create response) and this one has run out. Opening it
+        now gives "session not found", which is also what an unknown token gives: eeID will not
+        say which, so a link cannot be probed. Create a new signing to try again.
+      </p>
+    <?php endif; ?>
 
     <?php if ($erased): ?>
       <p class="events warn">
