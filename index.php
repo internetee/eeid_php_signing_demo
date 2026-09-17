@@ -34,7 +34,6 @@ $clientSecret = getenv('EEID_CLIENT_SECRET') ?: '';
 $publicUrl    = rtrim(getenv('EEID_LOGIN_PUBLIC_URL') ?: '', '/');
 $internalUrl  = rtrim(getenv('EEID_LOGIN_INTERNAL_URL') ?: '', '/') ?: $publicUrl;
 $postbackUrl  = getenv('EEID_POSTBACK_URL') ?: '';
-$method       = getenv('EEID_SIGNING_METHOD') ?: 'smart-id';
 $verifyTls    = (getenv('EEID_VERIFY_TLS') ?: '1') === '1';
 
 // Postbacks arrive from eeID with no cookie, so they cannot land in the PHP session. A file
@@ -102,7 +101,7 @@ function eeid_call(string $method, string $path, ?array $body, array $cfg): arra
  * documents in it, because eeID never had them — which you merge your own bytes into. The mode
  * is derived from what you send, not declared, and a request mixing the two is refused.
  */
-function eeid_create_signing(array $cfg, string $filename, string $mime, string $bytes, bool $hashOnly, string $purpose, string $method): array
+function eeid_create_signing(array $cfg, string $filename, string $mime, string $bytes, bool $hashOnly, string $purpose): array
 {
     $document = ['filename' => $filename, 'mime_type' => $mime];
 
@@ -123,12 +122,9 @@ function eeid_create_signing(array $cfg, string $filename, string $mime, string 
         // Must be registered on the service, and compared exactly.
         'redirect_uri'   => $cfg['returnUrl'],
     ];
-    // Optional, and the difference is worth seeing: name a method and the signer is taken
-    // straight to it; leave it out and eeID asks them to pick a country and a method, the
-    // same chooser they meet when logging in.
-    if ($method !== '') {
-        $body['signing_method'] = $method;
-    }
+    // No signing_method: which methods a service signs with is configured on the service in
+    // eeID manager and chosen by the signer, exactly as for authentication. eeID refuses the
+    // parameter outright rather than letting an integrator override that.
     if ($cfg['postbackUrl'] !== '') {
         $body['postback_url'] = $cfg['postbackUrl'];
     }
@@ -254,7 +250,6 @@ $cfg = [
     'clientSecret' => $clientSecret,
     'internal'     => $internalUrl,
     'public'       => $publicUrl,
-    'method'       => $method,
     'postbackUrl'  => $postbackUrl,
     'verifyTls'    => $verifyTls,
     'returnUrl'    => current_origin() . '/?action=returned',
@@ -325,8 +320,7 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $hashOnly = isset($_POST['hash_only']);
 
         [$status, $json, $raw, $curlError] = eeid_create_signing(
-            $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? ''),
-            (string) ($_POST['signing_method'] ?? '')
+            $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? '')
         );
 
         if ($curlError !== '') {
@@ -467,15 +461,11 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
     </label>
   </div>
 
-  <label for="signing_method">Method</label>
-  <select id="signing_method" name="signing_method"
-          style="width:100%; padding:.5rem; border:1px solid #8886; border-radius:6px; background:transparent; color:inherit; font:inherit">
-    <option value="">Let the signer choose — eeID shows the country and method picker</option>
-    <option value="smart-id"<?= $method === 'smart-id' ? ' selected' : '' ?>>smart-id</option>
-    <option value="smart-id-plus"<?= $method === 'smart-id-plus' ? ' selected' : '' ?>>smart-id-plus</option>
-    <option value="mobile-id"<?= $method === 'mobile-id' ? ' selected' : '' ?>>mobile-id — not implemented yet, eeID refuses it</option>
-    <option value="id-card"<?= $method === 'id-card' ? ' selected' : '' ?>>id-card — not implemented yet, eeID refuses it</option>
-  </select>
+  <p class="sub" style="margin:.75rem 0 0; font-size:.85rem">
+    The signer picks the country and the method on eeID's page, from what your service is
+    configured for in <a href="https://eeid.ee">eeID manager</a> — the same arrangement as
+    authentication. There is no method parameter to send.
+  </p>
 
   <div class="row">
     <button type="submit">Create signing</button>
