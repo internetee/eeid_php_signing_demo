@@ -80,8 +80,8 @@ signings I was looking at". A card can therefore outlive what it points at, and 
 | `erased` | Personal data removed on request; the record that a signing happened remains |
 | `gone` | eeID does not know it: erased outright, or created with different credentials than this demo now has |
 
-**Forget** drops a card from this list and nothing else. It is not erasure — eeID keeps the
-signing either way.
+**Remove from list** drops a card from this demo's own list and nothing else. It is not
+erasure — eeID keeps the signing either way. **Erase** is the one that removes anything.
 
 ## Reading the flow
 

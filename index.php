@@ -102,7 +102,7 @@ function eeid_call(string $method, string $path, ?array $body, array $cfg): arra
  * documents in it, because eeID never had them — which you merge your own bytes into. The mode
  * is derived from what you send, not declared, and a request mixing the two is refused.
  */
-function eeid_create_signing(array $cfg, string $filename, string $mime, string $bytes, bool $hashOnly, string $purpose): array
+function eeid_create_signing(array $cfg, string $filename, string $mime, string $bytes, bool $hashOnly, string $purpose, string $method): array
 {
     $document = ['filename' => $filename, 'mime_type' => $mime];
 
@@ -116,7 +116,6 @@ function eeid_create_signing(array $cfg, string $filename, string $mime, string 
     }
 
     $body = [
-        'signing_method' => $cfg['method'],
         'documents'      => [$document],
         // Shown on the signing page and, for Smart-ID, on the signer's own phone. The signer is
         // about to be legally bound; "eeID" on the screen would tell them nothing.
@@ -124,6 +123,12 @@ function eeid_create_signing(array $cfg, string $filename, string $mime, string 
         // Must be registered on the service, and compared exactly.
         'redirect_uri'   => $cfg['returnUrl'],
     ];
+    // Optional, and the difference is worth seeing: name a method and the signer is taken
+    // straight to it; leave it out and eeID asks them to pick a country and a method, the
+    // same chooser they meet when logging in.
+    if ($method !== '') {
+        $body['signing_method'] = $method;
+    }
     if ($cfg['postbackUrl'] !== '') {
         $body['postback_url'] = $cfg['postbackUrl'];
     }
@@ -320,7 +325,8 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $hashOnly = isset($_POST['hash_only']);
 
         [$status, $json, $raw, $curlError] = eeid_create_signing(
-            $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? '')
+            $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? ''),
+            (string) ($_POST['signing_method'] ?? '')
         );
 
         if ($curlError !== '') {
@@ -361,8 +367,8 @@ if ($action === 'download' && isset($_GET['uuid'])) {
 }
 
 if ($action === 'forget' && isset($_POST['uuid'])) {
-    // Only this demo's list. eeID keeps the signing; forgetting is how you stop looking at a
-    // card whose signing is over.
+    // Only this demo's list. eeID keeps the signing; this is how you stop looking at a card
+    // whose signing is over. Erase, further down, is the one that removes anything.
     forget_signing((string) $_POST['uuid']);
     header('Location: /');
     exit;
@@ -461,9 +467,19 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
     </label>
   </div>
 
+  <label for="signing_method">Method</label>
+  <select id="signing_method" name="signing_method"
+          style="width:100%; padding:.5rem; border:1px solid #8886; border-radius:6px; background:transparent; color:inherit; font:inherit">
+    <option value="">Let the signer choose — eeID shows the country and method picker</option>
+    <option value="smart-id"<?= $method === 'smart-id' ? ' selected' : '' ?>>smart-id</option>
+    <option value="smart-id-plus"<?= $method === 'smart-id-plus' ? ' selected' : '' ?>>smart-id-plus</option>
+    <option value="mobile-id"<?= $method === 'mobile-id' ? ' selected' : '' ?>>mobile-id — not implemented yet, eeID refuses it</option>
+    <option value="id-card"<?= $method === 'id-card' ? ' selected' : '' ?>>id-card — not implemented yet, eeID refuses it</option>
+  </select>
+
   <div class="row">
     <button type="submit">Create signing</button>
-    <span class="sub mono">method: <?= h($method) ?><?= $postbackUrl !== '' ? ' · postbacks on' : ' · polling only' ?></span>
+    <span class="sub mono"><?= $postbackUrl !== '' ? 'postbacks on' : 'polling only' ?></span>
   </div>
 </form>
 
@@ -529,7 +545,7 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
 
       <form method="post" action="/?action=forget" style="display:inline">
         <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
-        <button class="btn secondary" type="submit">Forget</button>
+        <button class="btn secondary" type="submit">Remove from list</button>
       </form>
     </div>
 
@@ -582,8 +598,8 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       <p class="events warn">
         eeID does not know this signing any more — erased outright, or created with different
         credentials than the ones this demo is configured with. Nothing here can act on it;
-        <strong>Forget</strong> drops it from this list, which is the only place it still
-        exists.
+        <strong>Remove from list</strong> drops it from this demo's own list, which is the
+        only place it still exists.
       </p>
     <?php elseif ($s['status_http'] !== 200): ?>
       <p class="events warn">
