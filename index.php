@@ -42,6 +42,10 @@ $verifyTls    = (getenv('EEID_VERIFY_TLS') ?: '1') === '1';
 // wherever the signing itself is recorded.
 const POSTBACK_LOG = '/tmp/eeid-postbacks.jsonl';
 
+// eeID's default signer-session lifetime, used only to age a record remembered before this
+// demo started keeping `expires_in`. The real value always comes from the create response.
+const DEFAULT_SESSION_TTL = 1800;
+
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
@@ -179,7 +183,36 @@ function public_sign_url(string $signUrl, string $internal, string $public): str
 
 function remembered_signings(): array
 {
-    return $_SESSION['signings'] ?? [];
+    return array_map('normalise_signing', $_SESSION['signings'] ?? []);
+}
+
+/**
+ * Fills in what an older remembered record is missing.
+ *
+ * This demo keeps its list in the PHP session, so records outlive any change to what is
+ * stored about them — a card remembered before `expires_at` existed would otherwise never be
+ * treated as expired, and would go on offering a link that cannot work. Deriving it from
+ * `created_at` is a guess at eeID's default rather than a fact, which is exactly why the real
+ * value is taken from `expires_in` when it is there.
+ */
+function normalise_signing(array $signing): array
+{
+    if (empty($signing['expires_at']) && !empty($signing['created_at'])) {
+        $created = strtotime((string) $signing['created_at']);
+        if ($created !== false) {
+            $signing['expires_at'] = $created + DEFAULT_SESSION_TTL;
+        }
+    }
+
+    return $signing;
+}
+
+function forget_signing(string $uuid): void
+{
+    $_SESSION['signings'] = array_values(array_filter(
+        $_SESSION['signings'] ?? [],
+        static fn (array $signing): bool => ($signing['uuid'] ?? null) !== $uuid
+    ));
 }
 
 function remember_signing(array $signing): void
@@ -327,6 +360,14 @@ if ($action === 'download' && isset($_GET['uuid'])) {
     $error = 'No container to download yet (HTTP ' . $status . ').';
 }
 
+if ($action === 'forget' && isset($_POST['uuid'])) {
+    // Only this demo's list. eeID keeps the signing; forgetting is how you stop looking at a
+    // card whose signing is over.
+    forget_signing((string) $_POST['uuid']);
+    header('Location: /');
+    exit;
+}
+
 if ($action === 'erase' && isset($_POST['uuid'])) {
     [$status, $json] = eeid_erase_signing($cfg, (string) $_POST['uuid']);
     $notice = $status === 200
@@ -437,12 +478,17 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
   // A pending signing whose session has run out cannot be opened again — the document and
   // the signer's place in the flow lived there.
   $linkExpired = ($state === 'pending') && !empty($s['expires_at']) && time() >= $s['expires_at'];
+  // eeID does not know this signing any more: erased outright, or belonging to other
+  // credentials than the ones in .env. Either way there is nothing left to do with the card.
+  $unknown = $s['status_http'] === 404;
   $pill   = $erased ? '' : ($state === 'signed' ? 'signed' : ($state === 'failed' ? 'failed' : ''));
 ?>
   <div class="card">
     <div class="row" style="justify-content: space-between; margin-top: 0">
       <strong><?= h($s['filename']) ?></strong>
-      <span class="pill <?= $pill ?>"><?= $erased ? 'erased' : ($linkExpired ? 'link expired' : h($state)) ?></span>
+      <span class="pill <?= $pill ?>">
+        <?php if ($unknown): ?>gone<?php elseif ($erased): ?>erased<?php elseif ($linkExpired): ?>link expired<?php else: ?><?= h($state) ?><?php endif; ?>
+      </span>
     </div>
 
     <dl>
@@ -462,7 +508,8 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
     </dl>
 
     <div class="row">
-      <?php if ($state === 'pending' && !$linkExpired): ?>
+      <?php if ($unknown): ?>
+      <?php elseif ($state === 'pending' && !$linkExpired): ?>
         <a class="btn" href="<?= h($s['sign_url']) ?>" target="_blank" rel="noopener">Open as the signer →</a>
         <a class="btn secondary" href="/">Refresh</a>
       <?php elseif ($linkExpired): ?>
@@ -473,12 +520,17 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
         <a class="btn" href="/?action=download&amp;uuid=<?= h($s['uuid']) ?>">Download the container</a>
       <?php endif; ?>
 
-      <?php if (!$erased && ($state === 'signed' || $state === 'failed')): ?>
+      <?php if (!$unknown && !$erased && ($state === 'signed' || $state === 'failed')): ?>
         <form method="post" action="/?action=erase" style="display:inline">
           <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
           <button class="btn secondary" type="submit">Erase</button>
         </form>
       <?php endif; ?>
+
+      <form method="post" action="/?action=forget" style="display:inline">
+        <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
+        <button class="btn secondary" type="submit">Forget</button>
+      </form>
     </div>
 
     <?php if ($linkExpired): ?>
@@ -526,8 +578,18 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       <p class="events">No postbacks yet for this signing.</p>
     <?php endif; ?>
 
-    <?php if ($s['status_http'] !== 200): ?>
-      <p class="events warn">Status request returned HTTP <?= (int) $s['status_http'] ?>.</p>
+    <?php if ($unknown): ?>
+      <p class="events warn">
+        eeID does not know this signing any more — erased outright, or created with different
+        credentials than the ones this demo is configured with. Nothing here can act on it;
+        <strong>Forget</strong> drops it from this list, which is the only place it still
+        exists.
+      </p>
+    <?php elseif ($s['status_http'] !== 200): ?>
+      <p class="events warn">
+        Status request returned HTTP <?= (int) $s['status_http'] ?>. eeID may be restarting —
+        refresh in a moment.
+      </p>
     <?php endif; ?>
   </div>
 <?php endforeach; ?>

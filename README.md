@@ -67,6 +67,22 @@ outlives the signer's session.
 including the container, because the identity code is inside the signature itself. The record
 that a signing happened remains.
 
+## The list of signings
+
+The cards are this demo's own memory, kept in its PHP session — eeID has no notion of "the
+signings I was looking at". A card can therefore outlive what it points at, and says which:
+
+| Card | What it means |
+| ---- | ------------- |
+| `pending` | Waiting for the signer. The link works |
+| `link expired` | The signer's session ran out. The link now answers "session not found", the same as an unknown token — eeID will not say which, so a link cannot be probed. Create a new signing |
+| `signed` / `failed` | Finished. Collect the container, or erase |
+| `erased` | Personal data removed on request; the record that a signing happened remains |
+| `gone` | eeID does not know it: erased outright, or created with different credentials than this demo now has |
+
+**Forget** drops a card from this list and nothing else. It is not erasure — eeID keeps the
+signing either way.
+
 ## Reading the flow
 
 The interesting part is what the demo *doesn't* rely on.
