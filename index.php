@@ -429,12 +429,13 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
 <?php foreach ($signings as $s):
   $remote = $s['remote'];
   $state  = (string) ($remote['status'] ?? 'unknown');
-  $pill   = $state === 'signed' ? 'signed' : ($state === 'failed' ? 'failed' : '');
+  $erased = !empty($remote['erased_at']);
+  $pill   = $erased ? '' : ($state === 'signed' ? 'signed' : ($state === 'failed' ? 'failed' : ''));
 ?>
   <div class="card">
     <div class="row" style="justify-content: space-between; margin-top: 0">
       <strong><?= h($s['filename']) ?></strong>
-      <span class="pill <?= $pill ?>"><?= h($state) ?></span>
+      <span class="pill <?= $pill ?>"><?= $erased ? 'erased' : h($state) ?></span>
     </div>
 
     <dl>
@@ -463,7 +464,7 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
         <a class="btn" href="/?action=download&amp;uuid=<?= h($s['uuid']) ?>">Download the container</a>
       <?php endif; ?>
 
-      <?php if ($state === 'signed' || $state === 'failed'): ?>
+      <?php if (!$erased && ($state === 'signed' || $state === 'failed')): ?>
         <form method="post" action="/?action=erase" style="display:inline">
           <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
           <button class="btn secondary" type="submit">Erase</button>
@@ -471,7 +472,16 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       <?php endif; ?>
     </div>
 
-    <?php if ($state === 'signed' && ($s['ingest_mode'] ?? '') === 'hash_only'): ?>
+    <?php if ($erased): ?>
+      <p class="events warn">
+        Erased on <?= h((string) $remote['erased_at']) ?>. The signer's name and identity code
+        are gone, the documents and the container with them. What is left — the uuid, the
+        status, when it was signed, the digests — names nobody, and is the evidence that this
+        signature was produced correctly.
+      </p>
+    <?php endif; ?>
+
+    <?php if (!$erased && $state === 'signed' && ($s['ingest_mode'] ?? '') === 'hash_only'): ?>
       <p class="events warn">
         What downloads here is a <strong>hashcode container</strong>, not a finished document:
         eeID never had the file, so the container carries the signature and its manifests with
