@@ -402,6 +402,10 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
 <title>eeID signing demo</title>
 <style>
   :root { color-scheme: light dark; }
+  /* Without this, a width:100% input adds its own padding and border on top of the 100% and
+     overhangs the card's right padding -- the field looks misaligned with everything above
+     it, which is exactly what it is. */
+  *, *::before, *::after { box-sizing: border-box; }
   body { font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
          max-width: 860px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
   h1 { font-size: 1.5rem; margin-bottom: .25rem; }
