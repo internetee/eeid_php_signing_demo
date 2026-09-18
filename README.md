@@ -1,5 +1,13 @@
 # eeID signing demo
 
+**Who this is for: most integrators.** eeID hosts the signer's page — it shows the document,
+takes the confirmation, runs the signing method and hands you back the container. All you need
+is the OAuth2 credentials you already have for authentication.
+
+That includes the case where **eeID must never see your documents**: tick *hash-only* and you
+send digests instead of files. You do not need the headless endpoints for confidentiality, and
+you do not need a contract with SK. The two sibling demos below are for narrower cases.
+
 A small PHP application that signs a document with eeID, end to end: upload a file, send the
 signer to eeID, watch the postbacks arrive, download the signed ASiC-E container, and erase it
 again.
@@ -150,10 +158,20 @@ That escape hatch is deliberately explicit, so a production deployment cannot ac
 accident. Leave `EEID_POSTBACK_URL` unset and the demo polls instead, which needs no
 configuration at all.
 
-## What this demo does not cover
+## The three demos
 
-The **headless path** — `POST …/prepare` and `POST …/sign` — for integrators who drive their
-own interface and their own signing method. eeID never speaks to Smart-ID there; you hand it
-the signer's certificate, it returns the digest of the XAdES `SignedInfo` to be signed, and you
-hand back the signature value. See the [eeID documentation](https://internetee.github.io/eeID-DOC/)
-for the merge rules that go with it.
+| Demo | Who for | Needs |
+|---|---|---|
+| **this one** | Most integrators. eeID hosts the signer's page | eeID credentials |
+| `eeid_php_headless_signing_demo` | Already a Smart-ID relying party | eeID credentials **+ an SK contract** |
+| `eeid_php_webeid_signing_demo` | ID-card signing, which the hosted page cannot do | eeID credentials, a card reader |
+
+The **headless path** — `POST …/prepare` and `POST …/sign` — is not covered here. It exists for
+integrators who drive the signer's *device* themselves: you hand eeID the signer's certificate,
+it returns the digest of the XAdES `SignedInfo` to be signed, and you hand back the signature
+value. That is the only thing it buys, and with Smart-ID it costs you a relying-party contract
+with SK — the very thing eeID otherwise spares you. With an ID card it costs nothing, and is
+the only way to sign with one today.
+
+See the [eeID documentation](https://internetee.github.io/eeID-DOC/) for the merge rules that
+go with hash-only ingest either way.
