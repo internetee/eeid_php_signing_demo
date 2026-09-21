@@ -595,9 +595,13 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
   //
   // Asking only the document hid a countersigning round; asking only the signatures hid a
   // first signature. Both were shipped, in that order.
-  $awaiting = $state === 'pending';
-  foreach ($remote['signatures'] ?? [] as $sig) {
-    if (($sig['status'] ?? '') === 'pending') { $awaiting = true; break; }
+  // An erased document has nothing left to sign -- no documents, no container -- so no round
+  // is waiting on it however its signatures read.
+  $awaiting = !$erased && $state === 'pending';
+  if (!$erased) {
+    foreach ($remote['signatures'] ?? [] as $sig) {
+      if (($sig['status'] ?? '') === 'pending') { $awaiting = true; break; }
+    }
   }
   $linkExpired = $awaiting && !empty($s['expires_at']) && time() >= $s['expires_at'];
   // eeID does not know this signing any more: erased outright, or belonging to other
