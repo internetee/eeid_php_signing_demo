@@ -584,7 +584,16 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
   $erased = !empty($remote['erased_at']);
   // A pending signing whose session has run out cannot be opened again — the document and
   // the signer's place in the flow lived there.
-  $linkExpired = ($state === 'pending') && !empty($s['expires_at']) && time() >= $s['expires_at'];
+  // Whether a round is waiting for somebody, which is no longer the same question as the
+  // document's status. Once one signature is made the document reads `signed`, and a
+  // countersigning round allocated after that is a *pending signature* on a signed document.
+  // Asking the document alone hid the new round completely: the link existed and the card
+  // never offered it.
+  $awaiting = false;
+  foreach ($remote['signatures'] ?? [] as $sig) {
+    if (($sig['status'] ?? '') === 'pending') { $awaiting = true; break; }
+  }
+  $linkExpired = $awaiting && !empty($s['expires_at']) && time() >= $s['expires_at'];
   // eeID does not know this signing any more: erased outright, or belonging to other
   // credentials than the ones in .env. Either way there is nothing left to do with the card.
   $unknown = $s['status_http'] === 404;
@@ -636,7 +645,7 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
 
     <div class="row">
       <?php if ($unknown): ?>
-      <?php elseif ($state === 'pending' && !$linkExpired): ?>
+      <?php elseif ($awaiting && !$linkExpired): ?>
         <a class="btn" href="<?= h($s['sign_url']) ?>" target="_blank" rel="noopener">Open as the signer →</a>
         <a class="btn secondary" href="/">Refresh</a>
       <?php elseif ($linkExpired): ?>
@@ -656,7 +665,7 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
         </form>
       <?php endif; ?>
 
-      <?php if (!$unknown && !$erased && ($state === 'signed' || $state === 'failed')): ?>
+      <?php if (!$unknown && !$erased && in_array($state, ['signed', 'failed'], true)): ?>
         <form method="post" action="/?action=erase" style="display:inline">
           <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
           <button class="btn secondary" type="submit">Erase</button>
@@ -668,6 +677,15 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
         <button class="btn secondary" type="submit">Remove from list</button>
       </form>
     </div>
+
+    <?php if ($awaiting && !$linkExpired): ?>
+      <p class="events">
+        A signature has been allocated on this document and nobody has made it yet. Open the
+        link above as that signer. The document already reads <code>signed</code> because an
+        earlier signature is on it — a document is signed once <em>anybody</em> has signed,
+        not once everybody has.
+      </p>
+    <?php endif; ?>
 
     <?php if ($linkExpired): ?>
       <p class="events warn">
