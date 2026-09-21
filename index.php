@@ -663,12 +663,20 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
         <?php /* Several signers on one document: the container goes back to eeID as
                  `container`, and the next signer gets their own sign_url. Do not re-upload the
                  downloaded .asice through the form above -- that signs it as a file and nests
-                 it, which eeID now refuses outright. */ ?>
-        <form method="post" action="/?action=countersign" style="display:inline">
-          <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
-          <input type="hidden" name="purpose" value="Adding a signature to <?= h((string) $s['filename']) ?>">
-          <button class="btn" type="submit">Add another signature</button>
-        </form>
+                 it, which eeID now refuses outright.
+
+                 Offered only while no round is waiting. Asking again with one outstanding
+                 hands back the signature already allocated -- eeID reuses an unused one
+                 rather than collecting phantom rows -- so the button would look like an
+                 action and do nothing. And rounds cannot overlap in any case: each rewrites
+                 the container, so eeID serialises them. One waiting signer at a time. */ ?>
+        <?php if (!$awaiting): ?>
+          <form method="post" action="/?action=countersign" style="display:inline">
+            <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
+            <input type="hidden" name="purpose" value="Adding a signature to <?= h((string) $s['filename']) ?>">
+            <button class="btn" type="submit">Add another signature</button>
+          </form>
+        <?php endif; ?>
       <?php endif; ?>
 
       <?php if (!$unknown && !$erased && in_array($state, ['signed', 'failed'], true)): ?>
