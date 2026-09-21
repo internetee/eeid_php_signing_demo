@@ -584,12 +584,18 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
   $erased = !empty($remote['erased_at']);
   // A pending signing whose session has run out cannot be opened again — the document and
   // the signer's place in the flow lived there.
-  // Whether a round is waiting for somebody, which is no longer the same question as the
-  // document's status. Once one signature is made the document reads `signed`, and a
-  // countersigning round allocated after that is a *pending signature* on a signed document.
-  // Asking the document alone hid the new round completely: the link existed and the card
-  // never offered it.
-  $awaiting = false;
+  // Whether a round is waiting for somebody. Two ways that can be true, and taking either
+  // one alone breaks the other case:
+  //
+  //   * the document is still `pending` -- a first signature, which has no signature row at
+  //     all yet, because eeID creates that row when the signature is finalised;
+  //   * the document is `signed` and carries a pending signature -- a countersigning round
+  //     allocated after an earlier signature was made. A document is signed once *anybody*
+  //     has signed it, not once everybody has.
+  //
+  // Asking only the document hid a countersigning round; asking only the signatures hid a
+  // first signature. Both were shipped, in that order.
+  $awaiting = $state === 'pending';
   foreach ($remote['signatures'] ?? [] as $sig) {
     if (($sig['status'] ?? '') === 'pending') { $awaiting = true; break; }
   }
