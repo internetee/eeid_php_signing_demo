@@ -132,6 +132,32 @@ function eeid_create_signing(array $cfg, string $filename, string $mime, string 
     return eeid_call('POST', '/api/signing/sessions', $body, $cfg);
 }
 
+/**
+ * Add a signature to a container that already has one.
+ *
+ * `container` replaces `documents`. eeID takes the documents out of the container, keeps the
+ * signatures already on it, and hands back a sign_url for the next signer exactly as create
+ * does -- so from here the flow is identical: send the signer to the page, they pick a method
+ * and sign, and the container comes back with one more signature.
+ *
+ * Do not send a signed container as a *document* instead. eeID refuses it now, and the reason
+ * is worth knowing: signing it as a file nests the old container inside a new one whose only
+ * visible signature is the new one, so it looks as though countersigning had replaced the
+ * original rather than added to it.
+ *
+ * The rounds cannot overlap. Each one rewrites the container, so two signers starting from the
+ * same container produce two containers with one new signature each, and those cannot be
+ * combined. Wait for round N before starting round N+1.
+ */
+function eeid_countersign_signing(array $cfg, string $container, string $purpose): array
+{
+    return eeid_call('POST', '/api/signing/sessions', [
+        'container'    => base64_encode($container),
+        'purpose'      => $purpose !== '' ? $purpose : 'Adding a signature',
+        'redirect_uri' => $cfg['returnUrl'],
+    ] + ($cfg['postbackUrl'] !== '' ? ['postback_url' => $cfg['postbackUrl']] : []), $cfg);
+}
+
 function eeid_signing_status(array $cfg, string $uuid): array
 {
     return eeid_call('GET', '/api/signing/sessions/' . rawurlencode($uuid), null, $cfg);
@@ -347,6 +373,50 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     }
 }
 
+if ($action === 'countersign' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $sourceUuid = (string) ($_POST['uuid'] ?? '');
+
+    // The container comes from eeID rather than from this demo's disk: it is the authoritative
+    // copy, and fetching it is also the check that there is something to countersign.
+    [$httpStatus, $container] = eeid_container($cfg, $sourceUuid);
+
+    if ($httpStatus !== 200 || $container === '') {
+        $error = 'No container to add a signature to yet (HTTP ' . $httpStatus . ').';
+    } else {
+        $source = null;
+        foreach (remembered_signings() as $remembered) {
+            if ($remembered['uuid'] === $sourceUuid) { $source = $remembered; break; }
+        }
+
+        [$status, $json, $raw, $curlError] = eeid_countersign_signing(
+            $cfg, $container, (string) ($_POST['purpose'] ?? '')
+        );
+
+        if ($curlError !== '') {
+            $error = 'Could not reach eeID: ' . $curlError;
+        } elseif ($status === 201 && isset($json['signing_uuid'])) {
+            remember_signing([
+                'uuid'        => $json['signing_uuid'],
+                'sign_url'    => public_sign_url($json['sign_url'] ?? '', $internalUrl, $publicUrl),
+                'filename'    => (string) ($source['filename'] ?? 'container'),
+                'ingest_mode' => $json['ingest_mode'] ?? '',
+                'created_at'  => date('c'),
+                'expires_at'  => time() + (int) ($json['expires_in'] ?? 0),
+                // Which signing this one adds a signature to. eeID does not model the two as
+                // one document -- each round is its own record there -- so the relationship is
+                // held here, by the side that passed the container between them.
+                'countersigns' => $sourceUuid,
+                'round'        => (int) ($source['round'] ?? 1) + 1,
+            ]);
+            header('Location: /');
+            exit;
+        } else {
+            $error = 'eeID refused the countersignature (HTTP ' . $status . '): '
+                . h((string) ($json['error'] ?? $raw));
+        }
+    }
+}
+
 if ($action === 'download' && isset($_GET['uuid'])) {
     [$status, $body] = eeid_container($cfg, (string) $_GET['uuid']);
 
@@ -515,6 +585,13 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       <?php if (!empty($remote['signed_at'])): ?>
         <dt>signed at</dt><dd><?= h((string) $remote['signed_at']) ?></dd>
       <?php endif; ?>
+      <?php if (!empty($s['countersigns'])): ?>
+        <dt>signature no.</dt>
+        <dd>
+          <?= (int) ($s['round'] ?? 2) ?> — adds to
+          <code><?= h(substr((string) $s['countersigns'], 0, 8)) ?>…</code>
+        </dd>
+      <?php endif; ?>
     </dl>
 
     <div class="row">
@@ -528,6 +605,15 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
 
       <?php if (!empty($remote['container_available'])): ?>
         <a class="btn" href="/?action=download&amp;uuid=<?= h($s['uuid']) ?>">Download the container</a>
+        <?php /* Several signers on one document: the container goes back to eeID as
+                 `container`, and the next signer gets their own sign_url. Do not re-upload the
+                 downloaded .asice through the form above -- that signs it as a file and nests
+                 it, which eeID now refuses outright. */ ?>
+        <form method="post" action="/?action=countersign" style="display:inline">
+          <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
+          <input type="hidden" name="purpose" value="Adding a signature to <?= h((string) $s['filename']) ?>">
+          <button class="btn" type="submit">Add another signature</button>
+        </form>
       <?php endif; ?>
 
       <?php if (!$unknown && !$erased && ($state === 'signed' || $state === 'failed')): ?>
