@@ -242,9 +242,38 @@ function forget_signing(string $uuid): void
     ));
 }
 
+/**
+ * One card per document, not per round.
+ *
+ * A countersignature does not create a second signing: eeID recognises the container it is
+ * given, attaches the new signature to the document it is already on, and answers with the
+ * *same* signing_uuid and a fresh sign_url. Prepending blindly therefore produced two cards
+ * for one document -- identical uuid, identical status, and "Remove from list" taking both,
+ * because forget_signing() matches on the uuid.
+ *
+ * So a repeat uuid updates the card in place and counts a round. What changes between rounds
+ * is the sign_url, which is the only thing that identifies one.
+ */
 function remember_signing(array $signing): void
 {
     $signings = remembered_signings();
+
+    foreach ($signings as $i => $existing) {
+        if (($existing['uuid'] ?? null) !== $signing['uuid']) {
+            continue;
+        }
+
+        $signing['round'] = (int) ($existing['round'] ?? 1) + 1;
+        // Keep what the earlier round produced: eeID serves the container per document, so
+        // the file on disk is the document's rather than any one round's.
+        $signing['asice_path'] = $signing['asice_path'] ?? ($existing['asice_path'] ?? null);
+        $signing['log'] = array_merge($existing['log'] ?? [], $signing['log'] ?? []);
+        $signings[$i] = $signing;
+        $_SESSION['signings'] = $signings;
+
+        return;
+    }
+
     array_unshift($signings, $signing);
     $_SESSION['signings'] = array_slice($signings, 0, 10);
 }
@@ -395,6 +424,9 @@ if ($action === 'countersign' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') 
         if ($curlError !== '') {
             $error = 'Could not reach eeID: ' . $curlError;
         } elseif ($status === 201 && isset($json['signing_uuid'])) {
+            // Same signing_uuid as the source, because eeID attached the new signature to the
+            // document rather than starting another one. remember_signing() recognises that
+            // and updates the card in place.
             remember_signing([
                 'uuid'        => $json['signing_uuid'],
                 'sign_url'    => public_sign_url($json['sign_url'] ?? '', $internalUrl, $publicUrl),
@@ -402,11 +434,6 @@ if ($action === 'countersign' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') 
                 'ingest_mode' => $json['ingest_mode'] ?? '',
                 'created_at'  => date('c'),
                 'expires_at'  => time() + (int) ($json['expires_in'] ?? 0),
-                // Which signing this one adds a signature to. eeID does not model the two as
-                // one document -- each round is its own record there -- so the relationship is
-                // held here, by the side that passed the container between them.
-                'countersigns' => $sourceUuid,
-                'round'        => (int) ($source['round'] ?? 1) + 1,
             ]);
             header('Location: /');
             exit;
@@ -585,11 +612,24 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       <?php if (!empty($remote['signed_at'])): ?>
         <dt>signed at</dt><dd><?= h((string) $remote['signed_at']) ?></dd>
       <?php endif; ?>
-      <?php if (!empty($s['countersigns'])): ?>
-        <dt>signature no.</dt>
+      <?php /* Straight from eeID's status response, which reports every signature on the
+               document since it started modelling them as rows. Better than counting rounds
+               locally: this is what eeID actually holds, including a signature that is
+               allocated and not yet made. */ ?>
+      <?php if (!empty($remote['signatures'])): ?>
+        <dt>signatures</dt>
         <dd>
-          <?= (int) ($s['round'] ?? 2) ?> — adds to
-          <code><?= h(substr((string) $s['countersigns'], 0, 8)) ?>…</code>
+          <?php foreach ($remote['signatures'] as $sig): ?>
+            <div>
+              #<?= (int) ($sig['sequence'] ?? 0) ?>
+              <?= h((string) ($sig['status'] ?? '?')) ?>
+              <?php if (!empty($sig['erased_at'])): ?>
+                — erased
+              <?php elseif (!empty($sig['signer_name'])): ?>
+                — <?= h((string) $sig['signer_name']) ?>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
         </dd>
       <?php endif; ?>
     </dl>
