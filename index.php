@@ -264,6 +264,9 @@ function remember_signing(array $signing): void
         }
 
         $signing['round'] = (int) ($existing['round'] ?? 1) + 1;
+        // The card names the document, not the file just uploaded: a container re-uploaded to
+        // countersign it arrives called signed.asice, which is not what the document is.
+        $signing['filename'] = $existing['filename'] ?? $signing['filename'];
         // Keep what the earlier round produced: eeID serves the container per document, so
         // the file on disk is the document's rather than any one round's.
         $signing['asice_path'] = $signing['asice_path'] ?? ($existing['asice_path'] ?? null);
@@ -293,6 +296,27 @@ function postbacks_for(string $uuid): array
     }
 
     return $events;
+}
+
+/**
+ * Does this upload look like a container that has already been signed?
+ *
+ * Read from the raw bytes rather than parsed: entry names sit in a zip as plain text, so the
+ * two things that matter are visible without unpacking it -- and this image has no zip
+ * extension. Crude, and it does not need to be better, because eeID makes the real decision
+ * either way. A file routed to `container` wrongly is refused for having no signature to
+ * extend; one missed here is refused as a document. The heuristic can pick the wrong endpoint,
+ * never the wrong outcome.
+ */
+function looks_like_signed_container(string $bytes): bool
+{
+    if (strncmp($bytes, "PK\x03\x04", 4) !== 0) {
+        return false;
+    }
+
+    return str_contains($bytes, 'META-INF/signatures')
+        && (str_contains($bytes, 'application/vnd.etsi.asic-e+zip')
+            || str_contains($bytes, 'application/vnd.etsi.asic-s+zip'));
 }
 
 function h(?string $value): string
@@ -374,9 +398,21 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $mime     = $upload['type'] ?: 'application/octet-stream';
         $hashOnly = isset($_POST['hash_only']);
 
-        [$status, $json, $raw, $curlError] = eeid_create_signing(
-            $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? '')
-        );
+        // Uploading an already signed container is what somebody does when they mean to add a
+        // signature to it, so that is what happens -- rather than eeID refusing it as a
+        // document and naming an API parameter this form cannot set.
+        //
+        // It is also the only way to reach countersigning of a container eeID did not produce:
+        // the card's button can only offer containers eeID already holds, and an ASiC-E from
+        // somewhere else is a signable thing too.
+        if (looks_like_signed_container($bytes)) {
+            [$status, $json, $raw, $curlError] =
+                eeid_countersign_signing($cfg, $bytes, (string) ($_POST['purpose'] ?? ''));
+        } else {
+            [$status, $json, $raw, $curlError] = eeid_create_signing(
+                $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? '')
+            );
+        }
 
         if ($curlError !== '') {
             $error = 'Could not reach eeID: ' . $curlError;
