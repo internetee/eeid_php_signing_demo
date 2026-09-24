@@ -6,7 +6,7 @@ is the OAuth2 credentials you already have for authentication.
 
 That includes the case where **eeID must never see your documents**: tick *hash-only* and you
 send digests instead of files. You do not need the headless endpoints for confidentiality, and
-you do not need a contract with SK. The two sibling demos below are for narrower cases.
+you do not need a contract with SK.
 
 A small PHP application that signs a document with eeID, end to end: upload a file, send the
 signer to eeID, watch the postbacks arrive, download the signed ASiC-E container, and erase it
@@ -84,12 +84,25 @@ signings I was looking at". A card can therefore outlive what it points at, and 
 | ---- | ------------- |
 | `pending` | Waiting for the signer. The link works |
 | `link expired` | The signer's session ran out. The link now answers "session not found", the same as an unknown token — eeID will not say which, so a link cannot be probed. Create a new signing |
-| `signed` / `failed` | Finished. Collect the container, or erase |
+| `signed` | Finished. Collect the container, or add another signature |
+| `failed` | The round ended without a signature. Nothing was signed, so the signer's link still works: opening it shows them why and offers **Try signing again**, on the same signature rather than a new one. `signing_failed` has already been sent; if the retry succeeds, `signing_completed` follows and supersedes it. A countersigning round that fails leaves the document `signed` — an earlier signature still stands — and marks only that round |
+| `purged` | You finished with the document: the files and the container are gone, so there is nothing left to sign or download. **Not an erasure** — who signed is still on the record |
 | `erased` | Personal data removed on request; the record that a signing happened remains |
 | `gone` | eeID does not know it: erased outright, or created with different credentials than this demo now has |
 
 **Remove from list** drops a card from this demo's own list and nothing else. It is not
-erasure — eeID keeps the signing either way. **Erase** is the one that removes anything.
+erasure — eeID keeps the signing either way.
+
+**Purge** and **Erase signers** answer two different people, and `DELETE` asks which you mean.
+Purge is you finishing with a document: the files and the container go, and who signed stays.
+Erase signers answers somebody exercising a right against you, and is the only one that removes
+a name — `signer_id_code` for one person, or every signer on the document without it.
+
+Erasing takes the container with it, because the identity code is inside the signature the
+container holds — *unless somebody else still signed it*. Then the container stays: it is the
+other signers' only proof that they signed, and deleting it would answer one person's request by
+destroying other people's records. Their code survives inside it, and `erasure.retained` says so
+with the reason, because you are the one who has to tell them.
 
 ## Reading the flow
 
@@ -158,20 +171,21 @@ That escape hatch is deliberately explicit, so a production deployment cannot ac
 accident. Leave `EEID_POSTBACK_URL` unset and the demo polls instead, which needs no
 configuration at all.
 
-## The three demos
+## The headless path
 
-| Demo | Who for | Needs |
-|---|---|---|
-| **this one** | Most integrators. eeID hosts the signer's page | eeID credentials |
-| `eeid_php_headless_signing_demo` | Already a Smart-ID relying party | eeID credentials **+ an SK contract** |
-| `eeid_php_webeid_signing_demo` | ID-card signing, which the hosted page cannot do | eeID credentials, a card reader |
+This demo covers the hosted path, which is what most integrators want: eeID hosts the
+signer's page and all you need are eeID credentials.
 
 The **headless path** — `POST …/prepare` and `POST …/sign` — is not covered here. It exists for
 integrators who drive the signer's *device* themselves: you hand eeID the signer's certificate,
 it returns the digest of the XAdES `SignedInfo` to be signed, and you hand back the signature
 value. That is the only thing it buys, and with Smart-ID it costs you a relying-party contract
-with SK — the very thing eeID otherwise spares you. With an ID card it costs nothing, and is
-the only way to sign with one today.
+with SK — the very thing eeID otherwise spares you. With an ID card it costs you your own Web
+eID integration instead.
+
+The hosted page signs with Smart-ID, Mobile-ID and the ID card, so the headless path is not the
+way to reach any particular method. What it buys is keeping the signer inside your own
+interface.
 
 See the [eeID documentation](https://internetee.github.io/eeID-DOC/) for the merge rules that
 go with hash-only ingest either way.
