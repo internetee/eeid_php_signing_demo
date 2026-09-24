@@ -158,14 +158,57 @@ function eeid_countersign_signing(array $cfg, string $container, string $purpose
     ] + ($cfg['postbackUrl'] !== '' ? ['postback_url' => $cfg['postbackUrl']] : []), $cfg);
 }
 
+/**
+ * A new signer session for a signing eeID already holds.
+ *
+ * No documents and no container: naming the signing is enough, because eeID kept them. This
+ * is what to use when a round ended without a signature -- re-uploading the same bytes would
+ * make a second signing record of the same document and a second thing to reconcile.
+ *
+ * Not the same as the signer's own "Try signing again", which reuses their live session. This
+ * works after that session has expired, and starts a fresh round.
+ */
+function eeid_resume_signing(array $cfg, string $uuid, string $purpose): array
+{
+    return eeid_call('POST', '/api/signing/sessions', [
+        'signing_uuid' => $uuid,
+        'purpose'      => $purpose !== '' ? $purpose : 'Signing again',
+        'redirect_uri' => $cfg['returnUrl'],
+    ] + ($cfg['postbackUrl'] !== '' ? ['postback_url' => $cfg['postbackUrl']] : []), $cfg);
+}
+
 function eeid_signing_status(array $cfg, string $uuid): array
 {
     return eeid_call('GET', '/api/signing/sessions/' . rawurlencode($uuid), null, $cfg);
 }
 
-function eeid_erase_signing(array $cfg, string $uuid): array
+/**
+ * Purge: the documents and the signed container go, who signed stays.
+ *
+ * This is you finishing with a document, not somebody asking to be forgotten. It is what
+ * DELETE does when you name nobody -- and it is deliberately not an erasure, so the signer's
+ * name and identity code remain on the record afterwards.
+ */
+function eeid_purge_signing(array $cfg, string $uuid): array
 {
     return eeid_call('DELETE', '/api/signing/sessions/' . rawurlencode($uuid), null, $cfg);
+}
+
+/**
+ * Erase: the signer goes too.
+ *
+ * For a data-subject request that reaches you. `signer_id_code` names one person, which is
+ * what such a request actually asks for when several people signed; without it every signer
+ * on the document is erased. Either way the content is purged as well, because the identity
+ * code is inside the signature in the container.
+ */
+function eeid_erase_signing(array $cfg, string $uuid, string $signerIdCode = ''): array
+{
+    $query = $signerIdCode !== ''
+        ? '?signer_id_code=' . rawurlencode($signerIdCode)
+        : '?erase_signers=true';
+
+    return eeid_call('DELETE', '/api/signing/sessions/' . rawurlencode($uuid) . $query, null, $cfg);
 }
 
 /** The container is not JSON — it is the ASiC-E itself. @return array{0:int,1:string} */
@@ -405,7 +448,15 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         // It is also the only way to reach countersigning of a container eeID did not produce:
         // the card's button can only offer containers eeID already holds, and an ASiC-E from
         // somewhere else is a signable thing too.
-        if (looks_like_signed_container($bytes)) {
+        // An upload that is already signed is a countersignature, whichever form it arrived
+        // through: eeID matches it to the document it belongs to by container hash. Recorded
+        // here so the page can say so, because otherwise this looks like create doing nothing
+        // -- eeID answers with the *existing* signing_uuid, remember_signing() updates that
+        // card in place, and no new card appears.
+        $wasSignedUpload = looks_like_signed_container($bytes);
+        $knownUuids = array_column(remembered_signings(), 'uuid');
+
+        if ($wasSignedUpload) {
             [$status, $json, $raw, $curlError] =
                 eeid_countersign_signing($cfg, $bytes, (string) ($_POST['purpose'] ?? ''));
         } else {
@@ -430,11 +481,42 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 // Kept only so the demo can show what a hash-only integrator would merge into.
                 'sha256_hex'  => hash('sha256', $bytes),
             ]);
-            header('Location: /');
+            // Whether this was a new document or a round on one that already existed is not
+            // something the uploader can see otherwise: the card is the same card.
+            $isNewDocument = !$knownUuids || !in_array($json['signing_uuid'], $knownUuids, true);
+            header('Location: /' . ($wasSignedUpload
+                ? '?notice=' . ($isNewDocument ? 'countersigned-new' : 'countersigned')
+                    . '&uuid=' . urlencode((string) $json['signing_uuid'])
+                : ''));
             exit;
         } else {
             $error = 'eeID refused the signing (HTTP ' . $status . '): ' . h((string) ($json['error'] ?? $raw));
         }
+    }
+}
+
+if ($action === 'resume' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $uuid = (string) ($_POST['uuid'] ?? '');
+
+    [$status, $json, $raw, $curlError] = eeid_resume_signing($cfg, $uuid, (string) ($_POST['purpose'] ?? ''));
+
+    if ($curlError !== '') {
+        $error = 'Could not reach eeID: ' . $curlError;
+    } elseif ($status === 201 && isset($json['signing_uuid'])) {
+        // The same signing_uuid, so remember_signing() updates this card in place rather than
+        // adding another -- which is the point: one document, one card, a new round on it.
+        remember_signing([
+            'uuid'        => $json['signing_uuid'],
+            'sign_url'    => public_sign_url($json['sign_url'] ?? '', $internalUrl, $publicUrl),
+            'ingest_mode' => $json['ingest_mode'] ?? '',
+            'created_at'  => date('c'),
+            'expires_at'  => time() + (int) ($json['expires_in'] ?? 0),
+        ]);
+        header('Location: /');
+        exit;
+    } else {
+        $error = 'eeID refused a new signing session (HTTP ' . $status . '): '
+            . h((string) ($json['error'] ?? $raw));
     }
 }
 
@@ -501,11 +583,32 @@ if ($action === 'forget' && isset($_POST['uuid'])) {
     exit;
 }
 
+if ($action === 'purge' && isset($_POST['uuid'])) {
+    [$status, $json] = eeid_purge_signing($cfg, (string) $_POST['uuid']);
+    $notice = $status === 200
+        ? 'Purged. The documents and the container are gone. Who signed is still on the record — '
+          . 'this is not an erasure, and does not answer one. Use Erase signers for that.'
+        : 'Purge failed (HTTP ' . $status . '): ' . (string) ($json['error'] ?? '');
+}
+
 if ($action === 'erase' && isset($_POST['uuid'])) {
     [$status, $json] = eeid_erase_signing($cfg, (string) $_POST['uuid']);
     $notice = $status === 200
-        ? 'Erased. The signer\'s name and identity code are gone, the container is gone, and the record that a signing happened remains.'
+        ? 'Erased. The signers\' names and identity codes are gone, the container is gone, and the record that a signing happened remains.'
         : 'Erase failed (HTTP ' . $status . '): ' . (string) ($json['error'] ?? '');
+}
+
+// The create form silently became a countersignature. Said plainly, because "nothing
+// happened" is what it looks like from the outside.
+if (isset($_GET['notice']) && str_starts_with((string) $_GET['notice'], 'countersigned')) {
+    $uuid = h((string) ($_GET['uuid'] ?? '?'));
+    $notice = $_GET['notice'] === 'countersigned'
+        ? 'That file is already signed, so eeID added a signature round to the document it '
+            . 'belongs to (signing ' . $uuid . ') instead of creating a new signing. Its card '
+            . 'is below, with a signer waiting -- which is why no new card appeared. '
+            . '"Add another signature" on the card does the same thing without the upload.'
+        : 'That file is already signed, so eeID recorded it as signing ' . $uuid
+            . ' and added a signature round to it rather than starting a new document.';
 }
 
 if ($action === 'returned') {
@@ -618,6 +721,11 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
   $remote = $s['remote'];
   $state  = (string) ($remote['status'] ?? 'unknown');
   $erased = !empty($remote['erased_at']);
+  // Whether the content is gone, which is the question every "can this still be signed"
+  // guard below is really asking. An erasure purges as well, so erased implies purged -- but
+  // a purge on its own leaves the signers named, and keying those guards off `erased` alone
+  // went on offering to sign a document eeID no longer holds.
+  $purged = $erased || !empty($remote['purged_at']);
   // A pending signing whose session has run out cannot be opened again — the document and
   // the signer's place in the flow lived there.
   // Whether a round is waiting for somebody. Two ways that can be true, and taking either
@@ -631,25 +739,63 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
   //
   // Asking only the document hid a countersigning round; asking only the signatures hid a
   // first signature. Both were shipped, in that order.
-  // An erased document has nothing left to sign -- no documents, no container -- so no round
+  // A purged document has nothing left to sign -- no documents, no container -- so no round
   // is waiting on it however its signatures read.
-  $awaiting = !$erased && $state === 'pending';
-  if (!$erased) {
+  $awaiting = !$purged && $state === 'pending';
+  if (!$purged) {
     foreach ($remote['signatures'] ?? [] as $sig) {
       if (($sig['status'] ?? '') === 'pending') { $awaiting = true; break; }
     }
   }
+  // A round that ended in failure can be tried again on the *same* link: nothing was signed,
+  // so eeID keeps the document, the signer's confirmation of it and their place in the flow,
+  // and the result page offers them "Try signing again". So the demo has to keep offering the
+  // link too -- otherwise a signer whose card or network let them down looks, from here, like
+  // a signing that is simply over.
+  //
+  // eeID answers this, because the status cannot. A cancellation is recorded as `failed` on
+  // purpose -- an integrator needs the same thing from both, which is to stop waiting -- so
+  // `failed` covers a round that broke *and* a signer who chose to stop, and only the first
+  // can be tried again. Inferring it here offered "try again" on cancelled signings, and the
+  // link then landed on "Signing cancelled" with nothing to click.
+  //
+  // It is also false once the signer's session has expired, which is the other reason a link
+  // is not worth opening.
+  $retryable = !$purged && !$awaiting
+    && !empty($remote['signer_can_retry']) && !empty($s['sign_url']);
+
+  // Only the waiting case is judged by the clock, and only because eeID offers no better
+  // signal for it. `expires_at` is this demo's own guess, made once from `expires_in` at
+  // creation: the session's life in Redis is refreshed every time it is written, so a signer
+  // who got as far as failing a round has a link that outlives the guess. Applying it to the
+  // retry case hid the button on exactly the signings eeID had just said were retryable --
+  // and `signer_can_retry` already answers expiry, because an expired session is no session.
   $linkExpired = $awaiting && !empty($s['expires_at']) && time() >= $s['expires_at'];
+
+  // Starting a fresh round on a document eeID already holds. This is the answer whenever a
+  // round is over and nobody is waiting: the last one failed, or was cancelled, or its link
+  // expired. No upload, and the same signing_uuid, so the card stays one card.
+  //
+  // The signer's own retry wins where it exists, because it keeps their live session and the
+  // signature row already allocated to them rather than starting another round.
+  // "No usable signer link right now", which includes a pending round whose link has run
+  // out -- the case a bare !$awaiting test missed, and the one where a new round is most
+  // obviously the answer.
   // eeID does not know this signing any more: erased outright, or belonging to other
   // credentials than the ones in .env. Either way there is nothing left to do with the card.
+  // Assigned before $resumable reads it -- the other way round it was an undefined variable,
+  // so the guard was always true and PHP warned on every card.
   $unknown = $s['status_http'] === 404;
-  $pill   = $erased ? '' : ($state === 'signed' ? 'signed' : ($state === 'failed' ? 'failed' : ''));
+  $resumable = !$purged && !$unknown && !$retryable
+    && !($awaiting && !$linkExpired)
+    && in_array($state, ['pending', 'failed'], true);
+  $pill   = ($erased || $purged) ? '' : ($state === 'signed' ? 'signed' : ($state === 'failed' ? 'failed' : ''));
 ?>
   <div class="card">
     <div class="row" style="justify-content: space-between; margin-top: 0">
       <strong><?= h($s['filename']) ?></strong>
       <span class="pill <?= $pill ?>">
-        <?php if ($unknown): ?>gone<?php elseif ($erased): ?>erased<?php elseif ($linkExpired): ?>link expired<?php else: ?><?= h($state) ?><?php endif; ?>
+        <?php if ($unknown): ?>gone<?php elseif ($erased): ?>erased<?php elseif ($purged): ?>purged<?php elseif ($linkExpired): ?>link expired<?php else: ?><?= h($state) ?><?php endif; ?>
       </span>
     </div>
 
@@ -694,6 +840,24 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       <?php elseif ($awaiting && !$linkExpired): ?>
         <a class="btn" href="<?= h($s['sign_url']) ?>" target="_blank" rel="noopener">Open as the signer →</a>
         <a class="btn secondary" href="/">Refresh</a>
+      <?php elseif ($resumable): ?>
+        <?php /* eeID keeps the document, so this needs no upload: it names the signing and
+                 gets a new session on the same record, which keeps one card per document.
+                 Offered alongside the signer's own retry only when that is not available --
+                 one call to action per card. */ ?>
+        <form method="post" action="/?action=resume" style="display:inline">
+          <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
+          <input type="hidden" name="purpose" value="Signing <?= h((string) $s['filename']) ?> again">
+          <button class="btn" type="submit">Start a new signing round</button>
+        </form>
+        <a class="btn secondary" href="/">Refresh</a>
+      <?php elseif ($retryable): ?>
+        <?php /* The same link, deliberately. It lands on eeID's result page, which explains
+                 what went wrong and carries the "Try signing again" button -- so the signer
+                 sees why the last attempt failed before starting another, rather than being
+                 dropped back at the method chooser with no explanation. */ ?>
+        <a class="btn" href="<?= h($s['sign_url']) ?>" target="_blank" rel="noopener">Open as the signer to try again →</a>
+        <a class="btn secondary" href="/">Refresh</a>
       <?php elseif ($linkExpired): ?>
         <a class="btn secondary" href="/">Refresh</a>
       <?php endif; ?>
@@ -710,7 +874,7 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
                  rather than collecting phantom rows -- so the button would look like an
                  action and do nothing. And rounds cannot overlap in any case: each rewrites
                  the container, so eeID serialises them. One waiting signer at a time. */ ?>
-        <?php if (!$awaiting): ?>
+        <?php if (!$awaiting && !$retryable && !$resumable): ?>
           <form method="post" action="/?action=countersign" style="display:inline">
             <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
             <input type="hidden" name="purpose" value="Adding a signature to <?= h((string) $s['filename']) ?>">
@@ -719,10 +883,21 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
         <?php endif; ?>
       <?php endif; ?>
 
+      <?php /* Two buttons because they answer two different people. Purge is you finishing
+               with a document; Erase signers answers somebody exercising a right against you,
+               and is the only one that removes a name. One button doing both meant a routine
+               tidy-up was recorded as having erased whoever signed. */ ?>
+      <?php if (!$unknown && !$purged && in_array($state, ['signed', 'failed'], true)): ?>
+        <form method="post" action="/?action=purge" style="display:inline">
+          <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
+          <button class="btn secondary" type="submit">Purge</button>
+        </form>
+      <?php endif; ?>
+
       <?php if (!$unknown && !$erased && in_array($state, ['signed', 'failed'], true)): ?>
         <form method="post" action="/?action=erase" style="display:inline">
           <input type="hidden" name="uuid" value="<?= h($s['uuid']) ?>">
-          <button class="btn secondary" type="submit">Erase</button>
+          <button class="btn secondary" type="submit">Erase signers</button>
         </form>
       <?php endif; ?>
 
@@ -741,6 +916,26 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
       </p>
     <?php endif; ?>
 
+    <?php if ($resumable && $state === 'failed'): ?>
+      <p class="events">
+        That round is over and the signer's link is spent — a cancellation and a round that
+        broke both read <code>failed</code>, and <code>signer_can_retry</code> is false for
+        this one. The document is still here though: <strong>Start a new signing round</strong>
+        names the signing and gets a fresh link without re-uploading anything, so this stays
+        one card for one document.
+      </p>
+    <?php endif; ?>
+
+    <?php if ($retryable): ?>
+      <p class="events">
+        The last round failed and nothing was signed, so the signer's link still works. eeID
+        keeps the document, their confirmation of it and their place in the flow: opening the
+        link shows them why it failed and offers to try again, with the same signature rather
+        than a new one. A <code>signing_failed</code> postback has already been sent — if the
+        retry succeeds, <code>signing_completed</code> follows and supersedes it.
+      </p>
+    <?php endif; ?>
+
     <?php if ($linkExpired): ?>
       <p class="events warn">
         The signer's link has expired — eeID holds their session for a limited time
@@ -752,10 +947,18 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
 
     <?php if ($erased): ?>
       <p class="events warn">
-        Erased on <?= h((string) $remote['erased_at']) ?>. The signer's name and identity code
+        Erased on <?= h((string) $remote['erased_at']) ?>. The signers' names and identity codes
         are gone, the documents and the container with them. What is left — the uuid, the
         status, when it was signed, the digests — names nobody, and is the evidence that this
         signature was produced correctly.
+      </p>
+    <?php elseif ($purged): ?>
+      <p class="events warn">
+        Purged on <?= h((string) $remote['purged_at']) ?>. The documents and the container are
+        gone, so there is nothing left to sign or download — but <strong>this was not an
+        erasure</strong>: who signed is still on the record, and the Signatures list above
+        still names them. If somebody has asked you to forget them, <em>Erase signers</em> is
+        the one that answers that.
       </p>
     <?php endif; ?>
 
