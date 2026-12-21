@@ -101,7 +101,7 @@ function eeid_call(string $method, string $path, ?array $body, array $cfg): arra
  * documents in it, because eeID never had them — which you merge your own bytes into. The mode
  * is derived from what you send, not declared, and a request mixing the two is refused.
  */
-function eeid_create_signing(array $cfg, string $filename, string $mime, string $bytes, bool $hashOnly, string $purpose): array
+function eeid_create_signing(array $cfg, string $filename, string $mime, string $bytes, bool $hashOnly, string $purpose, bool $autoReturn = false): array
 {
     $document = ['filename' => $filename, 'mime_type' => $mime];
 
@@ -128,6 +128,11 @@ function eeid_create_signing(array $cfg, string $filename, string $mime, string 
     if ($cfg['postbackUrl'] !== '') {
         $body['postback_url'] = $cfg['postbackUrl'];
     }
+    // Opt-in: after a successful signing eeID sends the signer back to redirect_uri on its own
+    // after a few seconds, instead of waiting for them to press "Back to the service".
+    if ($autoReturn) {
+        $body['auto_return'] = true;
+    }
 
     return eeid_call('POST', '/api/signing/sessions', $body, $cfg);
 }
@@ -149,13 +154,14 @@ function eeid_create_signing(array $cfg, string $filename, string $mime, string 
  * same container produce two containers with one new signature each, and those cannot be
  * combined. Wait for round N before starting round N+1.
  */
-function eeid_countersign_signing(array $cfg, string $container, string $purpose): array
+function eeid_countersign_signing(array $cfg, string $container, string $purpose, bool $autoReturn = false): array
 {
     return eeid_call('POST', '/api/signing/sessions', [
         'container'    => base64_encode($container),
         'purpose'      => $purpose !== '' ? $purpose : 'Adding a signature',
         'redirect_uri' => $cfg['returnUrl'],
-    ] + ($cfg['postbackUrl'] !== '' ? ['postback_url' => $cfg['postbackUrl']] : []), $cfg);
+    ] + ($cfg['postbackUrl'] !== '' ? ['postback_url' => $cfg['postbackUrl']] : [])
+      + ($autoReturn ? ['auto_return' => true] : []), $cfg);
 }
 
 /**
@@ -440,6 +446,7 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $filename = basename((string) $upload['name']);
         $mime     = $upload['type'] ?: 'application/octet-stream';
         $hashOnly = isset($_POST['hash_only']);
+        $autoReturn = isset($_POST['auto_return']);
 
         // Uploading an already signed container is what somebody does when they mean to add a
         // signature to it, so that is what happens -- rather than eeID refusing it as a
@@ -458,10 +465,10 @@ if ($action === 'create' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
         if ($wasSignedUpload) {
             [$status, $json, $raw, $curlError] =
-                eeid_countersign_signing($cfg, $bytes, (string) ($_POST['purpose'] ?? ''));
+                eeid_countersign_signing($cfg, $bytes, (string) ($_POST['purpose'] ?? ''), $autoReturn);
         } else {
             [$status, $json, $raw, $curlError] = eeid_create_signing(
-                $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? '')
+                $cfg, $filename, $mime, $bytes, $hashOnly, (string) ($_POST['purpose'] ?? ''), $autoReturn
             );
         }
 
@@ -698,6 +705,14 @@ $configured = $clientId !== '' && $clientSecret !== '' && $publicUrl !== '';
     <label for="hash_only" style="margin:0; font-weight: 400;">
       Hash-only — send digests, never the file. eeID shows the signer a name and a SHA-256, and
       returns a hashcode container you merge your own bytes into.
+    </label>
+  </div>
+
+  <div class="row">
+    <input type="checkbox" id="auto_return" name="auto_return" style="width:auto">
+    <label for="auto_return" style="margin:0; font-weight: 400;">
+      Auto return — after a successful signing eeID sends the signer back here by itself after a
+      few seconds (<code>auto_return: true</code>), instead of waiting for "Back to the service".
     </label>
   </div>
 
